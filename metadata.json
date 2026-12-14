@@ -1,0 +1,6 @@
+{
+  "name": "OrderPulse",
+  "description": "Sales order booking app synchronized with Frappe ERPNext featuring phone-first customer lookup, itemized orders, integrated payment gateways, and real-time part-payment tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
