@@ -1463,6 +1463,13 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearSyncLogs() {
+        viewModelScope.launch {
+            repository.clearSyncLogs()
+            _events.emit(UiEvent.ShowMessage("Sync activity log cleared."))
+        }
+    }
+
     // --- ERPNext DocType Directory Actions (Side Menu) ---
 
     fun updateSalesInvoiceSearch(query: String) {

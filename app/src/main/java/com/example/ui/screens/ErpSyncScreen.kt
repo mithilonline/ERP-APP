@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +89,7 @@ fun ErpSyncScreen(
     onSyncCatalog: () -> Unit,
     onOpenUpiQr: () -> Unit,
     onRequestLogout: () -> Unit,
+    onClearSyncLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -459,7 +461,25 @@ fun ErpSyncScreen(
 
             // Sync Activity Log
             item {
-                SectionLabel("Recent Sync Activity")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionLabel("Recent Sync Activity")
+                    if (syncLogs.isNotEmpty()) {
+                        TextButton(
+                            onClick = onClearSyncLogs,
+                            modifier = Modifier.testTag("clear_sync_logs_button")
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BlazeOrange
+                            )
+                        }
+                    }
+                }
             }
 
             if (syncLogs.isEmpty()) {

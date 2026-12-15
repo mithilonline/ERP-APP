@@ -5,6 +5,9 @@ import com.example.util.UnexpectedHtmlResponseException
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -14,11 +17,78 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object ErpNextClientFactory {
 
     private val htmlTitleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private const val CLIENT_USER_AGENT = "OrderPulse-Android/1.0 (Linux; Android)"
+
+    private val hostCookieStore = ConcurrentHashMap<String, ConcurrentHashMap<String, Cookie>>()
+
+    /**
+     * Preserves reverse-proxy, load-balancer, Cloudflare, and Frappe session cookies per host
+     * across requests while ensuring `sid` stays synchronized with [ErpNextConfig.getActiveSession].
+     */
+    private val sessionCookieJar = object : CookieJar {
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            val hostKey = url.host.lowercase()
+            val hostMap = hostCookieStore.getOrPut(hostKey) { ConcurrentHashMap() }
+            val now = System.currentTimeMillis()
+            for (cookie in cookies) {
+                if (cookie.expiresAt < now) {
+                    hostMap.remove(cookie.name)
+                } else {
+                    hostMap[cookie.name] = cookie
+                }
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val hostKey = url.host.lowercase()
+            val hostMap = hostCookieStore[hostKey]
+            val now = System.currentTimeMillis()
+            val valid = mutableMapOf<String, Cookie>()
+            if (hostMap != null) {
+                val iterator = hostMap.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.value.expiresAt < now) {
+                        iterator.remove()
+                    } else if (entry.value.matches(url)) {
+                        valid[entry.key] = entry.value
+                    }
+                }
+            }
+
+            // Always ensure the persisted Frappe `sid` cookie is attached for the matching host
+            val isLogin = url.encodedPath.lowercase().endsWith("/api/method/login")
+            if (!isLogin) {
+                val session = ErpNextConfig.getActiveSession()
+                val sessionHost = session?.siteUrl?.let { "$it/".toHttpUrlOrNull()?.host }
+                if (session != null &&
+                    session.sessionId.isNotBlank() &&
+                    !session.sessionId.equals("Guest", ignoreCase = true) &&
+                    sessionHost != null &&
+                    sessionHost.equals(url.host, ignoreCase = true)
+                ) {
+                    valid["sid"] = Cookie.Builder()
+                        .name("sid")
+                        .value(session.sessionId)
+                        .domain(url.host)
+                        .path("/")
+                        .secure()
+                        .build()
+                }
+            }
+            return valid.values.toList()
+        }
+    }
+
+    fun clearCookies() {
+        hostCookieStore.clear()
+    }
 
     val moshi: Moshi by lazy {
         Moshi.Builder()
@@ -57,6 +127,7 @@ object ErpNextClientFactory {
         val requestBuilder = original.newBuilder()
             .url(finalUrl)
             .header("Accept", if (isPdfDownload) "application/pdf, */*" else "application/json")
+            .header("User-Agent", CLIENT_USER_AGENT)
             .header("X-Frappe-Client", "OrderPulse-Android")
 
         // Tell Frappe this is an AJAX/API call so expired sessions return JSON 401/403
@@ -68,14 +139,12 @@ object ErpNextClientFactory {
         if (!isLoginRequest) {
             val session = ErpNextConfig.getActiveSession()
             val sessionHost = session?.siteUrl?.let { "$it/".toHttpUrlOrNull()?.host }
-            if (session != null &&
+            val hasMatchingSession = session != null &&
                 session.sessionId.isNotBlank() &&
                 !session.sessionId.equals("Guest", ignoreCase = true) &&
                 sessionHost != null &&
                 sessionHost.equals(finalUrl.host, ignoreCase = true)
-            ) {
-                requestBuilder.header("Cookie", "sid=${session.sessionId}")
-            } else if (ErpNextConfig.hasStaticApiToken) {
+            if (!hasMatchingSession && ErpNextConfig.hasStaticApiToken) {
                 requestBuilder.header(
                     "Authorization",
                     "token ${ErpNextConfig.apiKey}:${ErpNextConfig.apiSecret}"
@@ -100,7 +169,10 @@ object ErpNextClientFactory {
         isLoginRequest: Boolean,
         response: Response
     ): Response {
-        val finalPath = response.request.url.encodedPath.lowercase()
+        val finalUrl = response.request.url
+        val finalPath = finalUrl.encodedPath.lowercase()
+        val contentType = response.header("Content-Type").orEmpty().lowercase()
+        val shortContentType = contentType.substringBefore(';').trim().ifBlank { "unknown" }
 
         // Detect silent redirect of an /api/ call to a web login or SSO page
         if (!isLoginRequest && originalPath.startsWith("/api/") && !finalPath.startsWith("/api/")) {
@@ -111,12 +183,12 @@ object ErpNextClientFactory {
                 looksLikeLoginHtml(preview)
             response.close()
             if (isLoginRedirect) {
-                throw SessionExpiredException("Your Frappe session expired (server redirected to login). Please sign in again.")
+                throw SessionExpiredException("Your Frappe session expired (server redirected to $finalPath). Please sign in again.")
             }
             val pageTitle = extractHtmlTitle(preview)
-            val detail = pageTitle?.let { " ($it)" } ?: " ($finalPath)"
+            val detail = pageTitle?.let { " ($it)" } ?: ""
             throw UnexpectedHtmlResponseException(
-                "ERPNext redirected this API request to a webpage$detail instead of JSON. Check your server URL or sign in again."
+                "ERPNext redirected API call to $finalPath$detail [HTTP ${response.code}, $shortContentType]. Check your server URL or sign in again."
             )
         }
 
@@ -124,17 +196,23 @@ object ErpNextClientFactory {
             return response
         }
 
-        val contentType = response.header("Content-Type").orEmpty().lowercase()
         val peekedBytes = runCatching { response.peekBody(4096).bytes() }.getOrDefault(ByteArray(0))
         val hasUtf8Bom = peekedBytes.size >= 3 &&
             peekedBytes[0] == 0xEF.toByte() &&
             peekedBytes[1] == 0xBB.toByte() &&
             peekedBytes[2] == 0xBF.toByte()
 
-        val previewText = String(
+        val previewWithoutBom = String(
             if (hasUtf8Bom) peekedBytes.copyOfRange(3, peekedBytes.size) else peekedBytes,
             Charsets.UTF_8
         ).trimStart()
+
+        val hasXssiPrefix = previewWithoutBom.startsWith(")]}',")
+        val previewText = if (hasXssiPrefix) {
+            previewWithoutBom.removePrefix(")]}',").trimStart()
+        } else {
+            previewWithoutBom
+        }
 
         val isHtmlResponse = contentType.contains("text/html") ||
             contentType.contains("application/xhtml") ||
@@ -142,54 +220,73 @@ object ErpNextClientFactory {
 
         if (isHtmlResponse) {
             response.close()
-            throw buildHtmlResponseException(previewText, isLoginRequest)
+            throw buildHtmlResponseException(
+                htmlSnippet = previewText,
+                isLoginRequest = isLoginRequest,
+                httpCode = response.code,
+                host = finalUrl.host,
+                path = finalPath
+            )
         }
 
         if (previewText.isBlank()) {
             response.close()
             throw UnexpectedHtmlResponseException(
-                "ERPNext returned an empty response instead of JSON. Check your ERPNext server URL or sign in again."
+                "ERPNext returned an empty response [HTTP ${response.code}, $shortContentType on ${finalUrl.host}]. Check your server URL or sign in again."
             )
         }
 
         val firstChar = previewText.first()
         if (firstChar != '{' && firstChar != '[') {
-            val snippet = previewText.take(60).replace(Regex("\\s+"), " ").trim()
+            val snippet = previewText.take(80).replace(Regex("\\s+"), " ").trim()
             response.close()
             throw UnexpectedHtmlResponseException(
-                "ERPNext returned unexpected non-JSON text (\"$snippet\"). Check your server URL or sign in again."
+                "ERPNext returned non-JSON ($shortContentType on ${finalUrl.host}): \"$snippet\". Check your server URL or sign in again."
             )
         }
 
-        // If the server prepended a UTF-8 BOM before valid JSON, strip the 3 BOM bytes cleanly
-        if (hasUtf8Bom) {
+        // If the server prepended a UTF-8 BOM or XSSI guard `)]}',` before valid JSON, strip it cleanly
+        if (hasUtf8Bom || hasXssiPrefix) {
             val fullBytes = response.body?.bytes() ?: ByteArray(0)
-            val cleanBytes = if (fullBytes.size >= 3 &&
-                fullBytes[0] == 0xEF.toByte() &&
-                fullBytes[1] == 0xBB.toByte() &&
-                fullBytes[2] == 0xBF.toByte()
-            ) {
-                fullBytes.copyOfRange(3, fullBytes.size)
-            } else {
-                fullBytes
+            var cleanedText = String(
+                if (fullBytes.size >= 3 &&
+                    fullBytes[0] == 0xEF.toByte() &&
+                    fullBytes[1] == 0xBB.toByte() &&
+                    fullBytes[2] == 0xBF.toByte()
+                ) {
+                    fullBytes.copyOfRange(3, fullBytes.size)
+                } else {
+                    fullBytes
+                },
+                Charsets.UTF_8
+            ).trimStart()
+            if (cleanedText.startsWith(")]}',")) {
+                cleanedText = cleanedText.removePrefix(")]}',").trimStart()
             }
             val mediaType = response.body?.contentType()
             return response.newBuilder()
-                .body(cleanBytes.toResponseBody(mediaType))
+                .body(cleanedText.toByteArray(Charsets.UTF_8).toResponseBody(mediaType))
                 .build()
         }
 
         return response
     }
 
-    internal fun buildHtmlResponseException(htmlSnippet: String, isLoginRequest: Boolean): IOException {
+    internal fun buildHtmlResponseException(
+        htmlSnippet: String,
+        isLoginRequest: Boolean,
+        httpCode: Int = 200,
+        host: String = "",
+        path: String = ""
+    ): IOException {
         val title = extractHtmlTitle(htmlSnippet)
         val lower = htmlSnippet.lowercase()
         val lowerTitle = title?.lowercase().orEmpty()
+        val hostTag = host.takeIf { it.isNotBlank() }?.let { " on $it" }.orEmpty()
 
         if (!isLoginRequest && looksLikeLoginHtml(htmlSnippet)) {
             return SessionExpiredException(
-                "Your Frappe session expired (server returned the login page). Please sign in again."
+                "Your Frappe session expired (server returned the login page$hostTag). Please sign in again."
             )
         }
 
@@ -200,7 +297,7 @@ object ErpNextClientFactory {
             lower.contains("enable javascript and cookies")
         ) {
             return UnexpectedHtmlResponseException(
-                "ERPNext server's security/Cloudflare firewall returned a verification webpage instead of JSON. Try switching between Wi-Fi and mobile data or allow API traffic."
+                "ERPNext server's security/Cloudflare firewall$hostTag returned a verification webpage instead of JSON [HTTP $httpCode]. Switch networks or allow API traffic."
             )
         }
 
@@ -216,13 +313,14 @@ object ErpNextClientFactory {
         ) {
             val label = title ?: "server maintenance or unavailable"
             return UnexpectedHtmlResponseException(
-                "ERPNext returned a webpage ($label) instead of JSON. Check that your ERPNext site is online and verify the server URL."
+                "ERPNext$hostTag returned a webpage ($label) instead of JSON [HTTP $httpCode]. Check that your ERPNext site is online and verify the server URL."
             )
         }
 
         val titleSuffix = title?.let { " ($it)" } ?: ""
+        val pathSuffix = path.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
         return UnexpectedHtmlResponseException(
-            "ERPNext returned an HTML webpage$titleSuffix instead of JSON. Check your ERPNext server URL or sign out and sign in again."
+            "ERPNext$hostTag returned an HTML webpage$titleSuffix instead of JSON [HTTP $httpCode]$pathSuffix. Check your server URL or sign out and sign in again."
         )
     }
 
@@ -231,7 +329,7 @@ object ErpNextClientFactory {
         return lower.contains("id=\"login_email\"") ||
             lower.contains("for=\"login_email\"") ||
             lower.contains("frappe.login") ||
-            lower.contains("page-card-head") && lower.contains("login") ||
+            (lower.contains("page-card-head") && lower.contains("login")) ||
             (lower.contains("<title") && (extractHtmlTitle(html)?.lowercase()?.contains("login") == true))
     }
 
@@ -252,6 +350,7 @@ object ErpNextClientFactory {
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .cookieJar(sessionCookieJar)
             .addInterceptor(authAndHttpsInterceptor)
             .addInterceptor(loggingInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)

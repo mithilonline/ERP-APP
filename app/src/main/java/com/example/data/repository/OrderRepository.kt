@@ -279,6 +279,7 @@ class OrderRepository(
                 )
             withContext(NonCancellable) {
                 if (switchingUserOrSite) {
+                    ErpNextClientFactory.clearCookies()
                     dao.clearUserCachedData()
                 }
                 sessionManager?.saveSession(finalSession) ?: ErpNextConfig.updateActiveSession(finalSession)
@@ -336,10 +337,15 @@ class OrderRepository(
             if (ErpNextConfig.hasActiveFrappeSession && isOnline()) {
                 runCatching { api.logout() }
             }
+            ErpNextClientFactory.clearCookies()
             sessionManager?.clearSession() ?: ErpNextConfig.updateActiveSession(null)
             runCatching { dao.clearUserCachedData() }
             Result.success(Unit)
         }
+    }
+
+    suspend fun clearSyncLogs() {
+        dao.deleteAllSyncLogs()
     }
 
     private fun extractSessionIdFromCookies(setCookieHeaders: List<String>): String? {

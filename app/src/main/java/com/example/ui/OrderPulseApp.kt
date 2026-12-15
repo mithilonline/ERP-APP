@@ -840,7 +840,8 @@ fun OrderPulseApp(
                                 onRunFullSync = { viewModel.runFullSync() },
                                 onSyncCatalog = viewModel::syncCatalogFromErpNext,
                                 onOpenUpiQr = { navigateToRoute(AppRoutes.UPI_QR) },
-                                onRequestLogout = { showLogoutDialog = true }
+                                onRequestLogout = { showLogoutDialog = true },
+                                onClearSyncLogs = viewModel::clearSyncLogs
                             )
                         }
 

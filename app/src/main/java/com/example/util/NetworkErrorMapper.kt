@@ -81,41 +81,49 @@ object NetworkErrorMapper {
     }
 
     fun toUserMessage(throwable: Throwable): String {
-        if (throwable is OfflineException ||
-            throwable is SessionExpiredException ||
-            throwable is UnexpectedHtmlResponseException
-        ) {
-            return throwable.message ?: "No internet connection. Check Wi-Fi or mobile data and try again."
+        val rootCauseList = buildList {
+            var cur: Throwable? = throwable
+            while (cur != null && size < 10) {
+                add(cur)
+                cur = cur.cause
+            }
         }
-        if (throwable is JsonEncodingException) {
+        rootCauseList.firstOrNull {
+            it is OfflineException || it is SessionExpiredException || it is UnexpectedHtmlResponseException
+        }?.let { matched ->
+            return matched.message ?: "No internet connection. Check Wi-Fi or mobile data and try again."
+        }
+        if (rootCauseList.any { it is JsonEncodingException }) {
             return "ERPNext returned a non-JSON response (such as an HTML login, proxy, or maintenance page). Verify your server URL, sign out and sign in again, or check your network."
         }
-        if (throwable is JsonDataException) {
+        if (rootCauseList.any { it is JsonDataException }) {
             return "ERPNext returned an unexpected data format. Try syncing again or verify your Frappe server version."
         }
-        if (throwable is SocketTimeoutException || throwable is InterruptedIOException) {
+        if (rootCauseList.any { it is SocketTimeoutException || it is InterruptedIOException }) {
             return "ERPNext took too long to respond. Check your internet connection and try again."
         }
-        if (throwable is UnknownHostException ||
-            throwable is ConnectException ||
-            throwable is NoRouteToHostException
-        ) {
+        if (rootCauseList.any { it is UnknownHostException || it is ConnectException || it is NoRouteToHostException }) {
             return "No internet connection or ERPNext server is unreachable. Check Wi-Fi or mobile data."
         }
-        if (throwable is SSLException) {
+        if (rootCauseList.any { it is SSLException }) {
             return "Secure HTTPS connection failed. Check your device date/time or ERPNext SSL certificate."
         }
-        if (throwable is HttpException) {
-            return mapHttpException(throwable)
+        rootCauseList.filterIsInstance<HttpException>().firstOrNull()?.let { httpEx ->
+            return mapHttpException(httpEx)
         }
         if (isConnectivityError(throwable)) {
             return "Connection dropped while talking to ERPNext. Your data is safe locally — retry when online."
         }
         val raw = throwable.message?.trim().orEmpty()
+        if (raw.contains("JsonReader.setLenient", ignoreCase = true) ||
+            raw.contains("malformed JSON", ignoreCase = true)
+        ) {
+            return "ERPNext returned a non-JSON response instead of JSON. Check your ERPNext server URL or sign out and sign in again."
+        }
         return if (raw.isBlank()) {
             "Unable to reach Frappe ERPNext right now. Please try again."
         } else {
-            raw.take(180)
+            raw.take(220)
         }
     }
 

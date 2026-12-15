@@ -165,11 +165,29 @@ class ErpNextResponseValidationTest {
     }
 
     @Test
-    fun networkErrorMapperReplacesRawJsonEncodingException() {
-        val msg = NetworkErrorMapper.toUserMessage(
-            JsonEncodingException("Use JsonReader.setLenient(true) to accept malformed JSON at path $")
+    fun xssiPrefixIsStrippedCleanly() {
+        val json = """{"data":[{"name":"SO-001"}]}"""
+        val response = buildResponse(
+            url = "https://erp.example.com/api/resource/Sales%20Order",
+            bodyBytes = ")]}',\n$json".toByteArray(Charsets.UTF_8)
         )
-        assertTrue(!msg.contains("JsonReader"))
-        assertTrue(msg.contains("non-JSON", ignoreCase = true))
+        val result = ErpNextClientFactory.validateAndSanitizeJsonResponse(
+            originalPath = "/api/resource/sales%20order",
+            isLoginRequest = false,
+            response = response
+        )
+        assertEquals(json, result.body?.string())
+    }
+
+    @Test
+    fun networkErrorMapperReplacesRawAndWrappedJsonEncodingException() {
+        val raw = JsonEncodingException("Use JsonReader.setLenient(true) to accept malformed JSON at path $")
+        val wrapped = IllegalStateException("wrapper", raw)
+        val msg1 = NetworkErrorMapper.toUserMessage(raw)
+        val msg2 = NetworkErrorMapper.toUserMessage(wrapped)
+        assertTrue(!msg1.contains("JsonReader"))
+        assertTrue(!msg2.contains("JsonReader"))
+        assertTrue(msg1.contains("non-JSON", ignoreCase = true))
+        assertTrue(msg2.contains("non-JSON", ignoreCase = true))
     }
 }
