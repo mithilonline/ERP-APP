@@ -97,11 +97,20 @@ object ErpNextConfig {
     fun normalizeHttpsSiteUrl(input: String): String {
         val trimmed = input.trim().trimEnd('/')
         if (trimmed.isBlank()) return ""
-        return if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+        val withScheme = if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
             trimmed
         } else {
             "https://$trimmed"
         }
+        val parsed = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return withScheme
+        val scheme = parsed.scheme?.lowercase() ?: return withScheme
+        val host = parsed.host?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return withScheme
+        val portSuffix = if (parsed.port > 0 && !(scheme == "https" && parsed.port == 443) && !(scheme == "http" && parsed.port == 80)) {
+            ":${parsed.port}"
+        } else {
+            ""
+        }
+        return "$scheme://$host$portSuffix"
     }
 
     fun isValidHttpsUrl(url: String): Boolean {

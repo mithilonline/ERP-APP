@@ -240,9 +240,18 @@ class OrderRepository(
                 return Result.failure(IllegalStateException(msg))
             }
 
+            // If the server redirected (e.g. apex domain -> www.), keep the canonical HTTPS origin
+            // so OkHttp sends the sid Cookie to the exact host without redirect stripping.
+            val finalRawUrl = response.raw().request.url
+            val canonicalSiteUrl = run {
+                val portPart = if (finalRawUrl.port != 443 && finalRawUrl.port > 0) ":${finalRawUrl.port}" else ""
+                val candidate = "${finalRawUrl.scheme}://${finalRawUrl.host}$portPart"
+                if (ErpNextConfig.isValidHttpsUrl(candidate)) candidate else normalizedUrl
+            }
+
             // Activate session temporarily so `get_logged_user` confirms the canonical user ID
             val provisional = FrappeUserSession(
-                siteUrl = normalizedUrl,
+                siteUrl = canonicalSiteUrl,
                 userId = username,
                 fullName = body?.fullName?.trim().orEmpty().ifBlank { username },
                 sessionId = sid,
@@ -334,17 +343,21 @@ class OrderRepository(
     }
 
     private fun extractSessionIdFromCookies(setCookieHeaders: List<String>): String? {
+        var resolvedSid: String? = null
         for (header in setCookieHeaders) {
             val firstPair = header.substringBefore(';').trim()
             val eqIdx = firstPair.indexOf('=')
             if (eqIdx <= 0) continue
             val name = firstPair.substring(0, eqIdx).trim()
             val value = firstPair.substring(eqIdx + 1).trim()
-            if (name.equals("sid", ignoreCase = true) && value.isNotBlank()) {
-                return value
+            if (name.equals("sid", ignoreCase = true) &&
+                value.isNotBlank() &&
+                !value.equals("Guest", ignoreCase = true)
+            ) {
+                resolvedSid = value
             }
         }
-        return null
+        return resolvedSid
     }
 
     suspend fun testErpConnection(): Result<String> {

@@ -1,5 +1,7 @@
 package com.example.util
 
+import com.squareup.moshi.JsonDataException
+import com.squareup.moshi.JsonEncodingException
 import org.json.JSONArray
 import org.json.JSONObject
 import retrofit2.HttpException
@@ -19,10 +21,18 @@ class OfflineException(
 ) : IOException(message)
 
 /**
- * Thrown when the Frappe server rejects the stored session cookie (401 or Guest user).
+ * Thrown when the Frappe server rejects the stored session cookie (401, Guest user, or redirect to /login).
  */
 class SessionExpiredException(
     message: String = "Your Frappe session has expired. Please sign in again."
+) : IOException(message)
+
+/**
+ * Thrown when an ERPNext JSON API endpoint unexpectedly returns HTML (e.g., maintenance, Cloudflare,
+ * captive portal, or wrong server URL) or non-JSON text with an HTTP 2xx status.
+ */
+class UnexpectedHtmlResponseException(
+    message: String
 ) : IOException(message)
 
 /**
@@ -71,8 +81,17 @@ object NetworkErrorMapper {
     }
 
     fun toUserMessage(throwable: Throwable): String {
-        if (throwable is OfflineException || throwable is SessionExpiredException) {
+        if (throwable is OfflineException ||
+            throwable is SessionExpiredException ||
+            throwable is UnexpectedHtmlResponseException
+        ) {
             return throwable.message ?: "No internet connection. Check Wi-Fi or mobile data and try again."
+        }
+        if (throwable is JsonEncodingException) {
+            return "ERPNext returned a non-JSON response (such as an HTML login, proxy, or maintenance page). Verify your server URL, sign out and sign in again, or check your network."
+        }
+        if (throwable is JsonDataException) {
+            return "ERPNext returned an unexpected data format. Try syncing again or verify your Frappe server version."
         }
         if (throwable is SocketTimeoutException || throwable is InterruptedIOException) {
             return "ERPNext took too long to respond. Check your internet connection and try again."
