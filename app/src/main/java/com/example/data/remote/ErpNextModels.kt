@@ -167,6 +167,7 @@ data class ErpSalesOrderDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "customer") val customer: String? = null,
     @Json(name = "customer_name") val customerName: String? = null,
+    @Json(name = "company") val company: String? = null,
     @Json(name = "project") val project: String? = null,
     @Json(name = "contact_mobile") val contactMobile: String? = null,
     @Json(name = "contact_phone") val contactPhone: String? = null,
@@ -245,6 +246,14 @@ data class CreateDeliveryNoteItemRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class ErpCompanyDto(
+    @Json(name = "name") val name: String = "",
+    @Json(name = "company_name") val companyName: String? = null,
+    @Json(name = "default_currency") val defaultCurrency: String? = null,
+    @Json(name = "abbr") val abbr: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class ErpProjectDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "project_name") val projectName: String? = null,
@@ -278,6 +287,7 @@ data class CreatePaymentEntryRequest(
     @Json(name = "payment_type") val paymentType: String = "Receive",
     @Json(name = "party_type") val partyType: String = "Customer",
     @Json(name = "party") val party: String,
+    @Json(name = "company") val company: String? = null,
     @Json(name = "paid_amount") val paidAmount: Double,
     @Json(name = "received_amount") val receivedAmount: Double,
     @Json(name = "mode_of_payment") val modeOfPayment: String,

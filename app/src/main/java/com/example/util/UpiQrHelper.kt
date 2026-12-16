@@ -36,7 +36,7 @@ object UpiQrHelper {
     }
 
     fun sanitizePayeeName(raw: String?): String {
-        val fallback = ErpNextConfig.company.takeIf { it.isNotBlank() } ?: "OrderPulse"
+        val fallback = ErpNextConfig.apiCompany ?: "OrderPulse"
         val cleaned = raw.orEmpty()
             .replace(Regex("[\\r\\n\\t]+"), " ")
             .replace(Regex("\\s{2,}"), " ")

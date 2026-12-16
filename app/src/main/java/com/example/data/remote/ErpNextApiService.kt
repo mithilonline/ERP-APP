@@ -105,7 +105,7 @@ interface ErpNextApiService {
 
     @GET("api/resource/Sales Order")
     suspend fun listSalesOrders(
-        @Query("fields") fields: String = "[\"name\",\"customer\",\"customer_name\",\"project\",\"contact_mobile\",\"contact_display\",\"shipping_address_name\",\"shipping_address\",\"address_display\",\"transaction_date\",\"delivery_date\",\"creation\",\"status\",\"total\",\"additional_discount_percentage\",\"discount_amount\",\"net_total\",\"total_taxes_and_charges\",\"grand_total\",\"advance_paid\",\"currency\",\"per_delivered\",\"per_billed\",\"terms\"]",
+        @Query("fields") fields: String = "[\"name\",\"customer\",\"customer_name\",\"company\",\"project\",\"contact_mobile\",\"contact_display\",\"shipping_address_name\",\"shipping_address\",\"address_display\",\"transaction_date\",\"delivery_date\",\"creation\",\"status\",\"total\",\"additional_discount_percentage\",\"discount_amount\",\"net_total\",\"total_taxes_and_charges\",\"grand_total\",\"advance_paid\",\"currency\",\"per_delivered\",\"per_billed\",\"terms\"]",
         @Query("filters") filters: String? = null,
         @Query("or_filters") orFilters: String? = null,
         @Query("order_by") orderBy: String = "creation desc, name desc",
@@ -157,6 +157,17 @@ interface ErpNextApiService {
         @Query("order_by") orderBy: String = "modified desc",
         @Query("limit_page_length") limit: Int = 100
     ): FrappeListResponse<ErpProjectDto>
+
+    @GET("api/resource/Company")
+    suspend fun listCompanies(
+        @Query("fields") fields: String = "[\"name\",\"company_name\",\"default_currency\",\"abbr\"]",
+        @Query("limit_page_length") limit: Int = 50
+    ): FrappeListResponse<ErpCompanyDto>
+
+    @GET("api/method/frappe.defaults.get_user_default")
+    suspend fun getUserDefault(
+        @Query("key") key: String = "company"
+    ): FrappeMessageResponse<String>
 
     @Streaming
     @GET("api/method/frappe.utils.print_format.download_pdf")

@@ -23,7 +23,8 @@ data class FrappeUserSession(
     val userId: String,
     val fullName: String,
     val sessionId: String,
-    val loggedInAt: Long
+    val loggedInAt: Long,
+    val defaultCompany: String? = null
 ) {
     val displayName: String
         get() = fullName.trim().ifBlank { userId }
@@ -67,19 +68,43 @@ class FrappeSessionManager(context: Context) {
 
     fun saveSession(userSession: FrappeUserSession) {
         val encryptedSid = encryptSecret(userSession.sessionId)
+        val cleanCompany = userSession.defaultCompany?.trim()?.takeIf { !ErpNextConfig.isPlaceholderCompany(it) }
+        val normalizedSession = userSession.copy(defaultCompany = cleanCompany)
         val editor = prefs.edit()
-            .putString(KEY_LAST_SITE_URL, userSession.siteUrl.trim().trimEnd('/'))
+            .putString(KEY_LAST_SITE_URL, normalizedSession.siteUrl.trim().trimEnd('/'))
         if (encryptedSid != null) {
             editor
-                .putString(KEY_SITE_URL, userSession.siteUrl.trim().trimEnd('/'))
-                .putString(KEY_USER_ID, userSession.userId.trim())
-                .putString(KEY_FULL_NAME, userSession.fullName.trim())
+                .putString(KEY_SITE_URL, normalizedSession.siteUrl.trim().trimEnd('/'))
+                .putString(KEY_USER_ID, normalizedSession.userId.trim())
+                .putString(KEY_FULL_NAME, normalizedSession.fullName.trim())
                 .putString(KEY_SID_CIPHER, encryptedSid)
-                .putLong(KEY_LOGGED_IN_AT, userSession.loggedInAt)
+                .putLong(KEY_LOGGED_IN_AT, normalizedSession.loggedInAt)
+            if (cleanCompany != null) {
+                editor.putString(KEY_COMPANY, cleanCompany)
+            } else {
+                editor.remove(KEY_COMPANY)
+            }
         }
         editor.apply()
-        _session.value = userSession
-        ErpNextConfig.updateActiveSession(userSession)
+        _session.value = normalizedSession
+        ErpNextConfig.updateActiveSession(normalizedSession)
+    }
+
+    fun updateDefaultCompany(company: String?) {
+        val cleanCompany = company?.trim()?.takeIf { !ErpNextConfig.isPlaceholderCompany(it) }
+        if (cleanCompany != null) {
+            prefs.edit().putString(KEY_COMPANY, cleanCompany).apply()
+        } else {
+            prefs.edit().remove(KEY_COMPANY).apply()
+        }
+        val current = _session.value
+        if (current != null) {
+            val updated = current.copy(defaultCompany = cleanCompany)
+            _session.value = updated
+            ErpNextConfig.updateActiveSession(updated)
+        } else {
+            ErpNextConfig.updateResolvedCompany(cleanCompany)
+        }
     }
 
     fun clearSession() {
@@ -89,6 +114,7 @@ class FrappeSessionManager(context: Context) {
             .remove(KEY_FULL_NAME)
             .remove(KEY_SID_CIPHER)
             .remove(KEY_LOGGED_IN_AT)
+            .remove(KEY_COMPANY)
             .apply()
         _session.value = null
         ErpNextConfig.updateActiveSession(null)
@@ -111,12 +137,15 @@ class FrappeSessionManager(context: Context) {
         if (sid.isBlank() || sid.equals("Guest", ignoreCase = true)) {
             return null
         }
+        val savedCompany = prefs.getString(KEY_COMPANY, null)?.trim()
+            ?.takeIf { !ErpNextConfig.isPlaceholderCompany(it) }
         return FrappeUserSession(
             siteUrl = siteUrl,
             userId = userId,
             fullName = fullName.ifBlank { userId },
             sessionId = sid,
-            loggedInAt = loggedInAt
+            loggedInAt = loggedInAt,
+            defaultCompany = savedCompany
         )
     }
 
@@ -179,6 +208,7 @@ class FrappeSessionManager(context: Context) {
         private const val KEY_FULL_NAME = "session_full_name"
         private const val KEY_SID_CIPHER = "session_sid_cipher"
         private const val KEY_LOGGED_IN_AT = "session_logged_in_at"
+        private const val KEY_COMPANY = "session_default_company"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "orderpulse_frappe_sid_aes_key_v1"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"

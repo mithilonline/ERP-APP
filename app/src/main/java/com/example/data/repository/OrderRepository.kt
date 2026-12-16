@@ -265,11 +265,13 @@ class OrderRepository(
                 return Result.failure(IllegalStateException("Frappe rejected the session. Please verify your credentials."))
             }
 
+            val discoveredCompany = if (isOnline()) resolveDefaultCompanyFromErpNext() else null
             val finalSession = provisional.copy(
                 userId = confirmedUser?.takeIf { it.isNotBlank() } ?: username,
                 fullName = body?.fullName?.trim().orEmpty().ifBlank {
                     confirmedUser?.takeIf { it.isNotBlank() } ?: username
-                }
+                },
+                defaultCompany = discoveredCompany ?: ErpNextConfig.apiCompany
             )
 
             // If switching to a different user or ERPNext site, clear previous user's local cache
@@ -315,6 +317,9 @@ class OrderRepository(
             if (user.isBlank() || user.equals("Guest", ignoreCase = true)) {
                 Result.failure(SessionExpiredException("Your Frappe session expired. Please sign in again."))
             } else {
+                if (ErpNextConfig.apiCompany == null) {
+                    resolveEffectiveCompany()
+                }
                 Result.success(user)
             }
         } catch (ce: CancellationException) {
@@ -383,7 +388,9 @@ class OrderRepository(
             if (user.equals("Guest", ignoreCase = true)) {
                 throw SessionExpiredException("Your Frappe session expired. Please sign in again.")
             }
-            logSync("Connection Test", "Authenticated as $user on ${ErpNextConfig.displayHost}", true)
+            val company = resolveEffectiveCompany()
+            val companyLabel = company?.let { " · $it" }.orEmpty()
+            logSync("Connection Test", "Authenticated as $user on ${ErpNextConfig.displayHost}$companyLabel", true)
             user
         }.onFailure { err ->
             logSync("Connection Test", err.safeMessage(), false)
@@ -391,6 +398,95 @@ class OrderRepository(
             if (err is SessionExpiredException) throw err
             throw IllegalStateException(err.safeMessage(), err)
         }
+    }
+
+    /**
+     * Resolves the real ERPNext Company name to attach to Sales Orders, Payment Entries,
+     * and Delivery Notes. Never returns placeholder values such as "Your Company".
+     */
+    suspend fun resolveEffectiveCompany(
+        projectName: String? = null,
+        preferredCompany: String? = null,
+        forceRefresh: Boolean = false
+    ): String? {
+        preferredCompany?.trim()
+            ?.takeIf { !ErpNextConfig.isPlaceholderCompany(it) }
+            ?.let { return it }
+
+        // If the order is linked to a Project, prefer that Project's configured Company
+        val cleanProject = projectName?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanProject != null && isOnline()) {
+            val projectFilters = ErpNextClientFactory.encodeFilters(
+                listOf(listOf("Project", "name", "=", cleanProject))
+            )
+            val projectCompany = runCatching {
+                api.listProjects(filters = projectFilters, limit = 1).data
+                    .firstOrNull()?.company?.trim()
+            }.getOrNull()
+            if (!ErpNextConfig.isPlaceholderCompany(projectCompany)) {
+                return projectCompany
+            }
+        }
+
+        if (!forceRefresh) {
+            ErpNextConfig.apiCompany?.let { return it }
+        }
+        if (!isOnline()) return null
+
+        val discovered = resolveDefaultCompanyFromErpNext()
+        if (discovered != null) {
+            sessionManager?.updateDefaultCompany(discovered) ?: ErpNextConfig.updateResolvedCompany(discovered)
+        }
+        return discovered
+    }
+
+    private suspend fun resolveDefaultCompanyFromErpNext(): String? {
+        // 1. User's default company in Frappe User Defaults
+        val userDefault = runCatching { api.getUserDefault("company").message?.trim() }.getOrNull()
+        if (!ErpNextConfig.isPlaceholderCompany(userDefault)) {
+            return userDefault
+        }
+
+        // 2. Company master list (standard for single-company or primary-company ERPNext sites)
+        val companies = runCatching { api.listCompanies(limit = 50).data }
+            .getOrDefault(emptyList())
+            .mapNotNull { it.name.trim().takeIf { n -> !ErpNextConfig.isPlaceholderCompany(n) } }
+        if (companies.isNotEmpty()) {
+            return companies.first()
+        }
+
+        // 3. Fallback: infer company from Warehouse, Project, or existing Sales Order records
+        val whCompany = runCatching {
+            api.listWarehouses(limitStart = 0, limit = 20).data
+                .firstOrNull { !ErpNextConfig.isPlaceholderCompany(it.company) }
+                ?.company?.trim()
+        }.getOrNull()
+        if (!ErpNextConfig.isPlaceholderCompany(whCompany)) {
+            return whCompany
+        }
+
+        val projCompany = runCatching {
+            api.listProjects(limit = 20).data
+                .firstOrNull { !ErpNextConfig.isPlaceholderCompany(it.company) }
+                ?.company?.trim()
+        }.getOrNull()
+        if (!ErpNextConfig.isPlaceholderCompany(projCompany)) {
+            return projCompany
+        }
+
+        val orderCompany = runCatching {
+            api.listSalesOrders(
+                fields = "[\"name\",\"company\"]",
+                limitStart = 0,
+                limit = 10
+            ).data.firstOrNull { !ErpNextConfig.isPlaceholderCompany(it.company) }
+                ?.company?.trim()
+        }.getOrNull()
+        if (!ErpNextConfig.isPlaceholderCompany(orderCompany)) {
+            return orderCompany
+        }
+
+        return null
     }
 
     suspend fun syncCatalogItems(): Result<Int> {
@@ -2036,14 +2132,16 @@ class OrderRepository(
                 }.getOrNull()
             }
 
+            val resolvedCompany = resolveEffectiveCompany(projectName = order.project)
+
             // 3. Create Sales Order in ERPNext if not already created
             val erpOrderName = order.erpOrderName?.takeIf { it.isNotBlank() } ?: run {
                 val hasDiscount = order.discountAmount > 0.0
                 val isPercentDiscount = order.discountType == DiscountType.PERCENTAGE.name
-                val created = api.createSalesOrder(
+                val buildRequest: (String?) -> CreateSalesOrderRequest = { targetCompany ->
                     CreateSalesOrderRequest(
                         customer = erpCustomerName,
-                        company = ErpNextConfig.company,
+                        company = targetCompany?.takeIf { !ErpNextConfig.isPlaceholderCompany(it) },
                         project = order.project?.takeIf { it.isNotBlank() },
                         deliveryDate = order.deliveryDate,
                         shippingAddressName = erpAddressName,
@@ -2071,10 +2169,38 @@ class OrderRepository(
                             )
                         }
                     )
-                ).data ?: throw IllegalStateException("ERPNext did not return a Sales Order ID.")
+                }
+
+                val created = try {
+                    api.createSalesOrder(buildRequest(resolvedCompany)).data
+                } catch (firstErr: Exception) {
+                    val errMsg = firstErr.safeMessage().lowercase()
+                    val isCompanyError = errMsg.contains("company") && (
+                        errMsg.contains("could not find") ||
+                            errMsg.contains("not found") ||
+                            errMsg.contains("locate") ||
+                            errMsg.contains("does not exist") ||
+                            errMsg.contains("mandatory")
+                        )
+                    if (!isCompanyError) throw firstErr
+
+                    // Clear potentially stale cached company, force-refresh from ERPNext, and retry once
+                    sessionManager?.updateDefaultCompany(null) ?: ErpNextConfig.updateResolvedCompany(null)
+                    val refreshedCompany = resolveEffectiveCompany(
+                        projectName = order.project,
+                        forceRefresh = true
+                    )
+                    val retryCompany = if (refreshedCompany != null && !refreshedCompany.equals(resolvedCompany, ignoreCase = true)) {
+                        refreshedCompany
+                    } else {
+                        null // Let ERPNext fall back to Global Defaults default_company
+                    }
+                    api.createSalesOrder(buildRequest(retryCompany)).data
+                } ?: throw IllegalStateException("ERPNext did not return a Sales Order ID.")
                 created.name
             }
 
+            val paymentCompany = resolvedCompany ?: ErpNextConfig.apiCompany
             var checkoutUrl: String? = null
             val paymentsToSync = dao.getPaymentsForOrder(orderLocalId)
                 .filter { it.syncStatus != SyncStatus.SYNCED.name }
@@ -2087,6 +2213,7 @@ class OrderRepository(
                     val entry = api.createPaymentEntry(
                         CreatePaymentEntryRequest(
                             party = erpCustomerName,
+                            company = paymentCompany,
                             paidAmount = tx.amount,
                             receivedAmount = tx.amount,
                             modeOfPayment = gateway.erpModeOfPayment,
@@ -2671,10 +2798,14 @@ class OrderRepository(
                 )
             }
 
+            val dnCompany = resolveEffectiveCompany(
+                projectName = remoteOrder?.project?.takeIf { it.isNotBlank() } ?: order.project,
+                preferredCompany = remoteOrder?.company
+            )
             val created = api.createDeliveryNote(
                 CreateDeliveryNoteRequest(
                     customer = remoteOrder?.customer?.takeIf { it.isNotBlank() } ?: erpCustomer,
-                    company = ErpNextConfig.company,
+                    company = dnCompany,
                     project = remoteOrder?.project?.takeIf { it.isNotBlank() } ?: order.project?.takeIf { it.isNotBlank() },
                     setWarehouse = cleanWarehouse,
                     shippingAddressName = remoteOrder?.shippingAddressName?.takeIf { it.isNotBlank() }

@@ -13,6 +13,8 @@ object ErpNextConfig {
     private const val PLACEHOLDER_URL = "https://your-site.erpnext.com"
     private const val PLACEHOLDER_KEY = "MY_ERPNEXT_API_KEY"
     private const val PLACEHOLDER_SECRET = "MY_ERPNEXT_API_SECRET"
+    private const val PLACEHOLDER_COMPANY = "Your Company"
+    private const val FALLBACK_COMPANY_LABEL = "Default Company"
 
     @Volatile
     private var activeSession: FrappeUserSession? = null
@@ -20,11 +22,28 @@ object ErpNextConfig {
     @Volatile
     private var pendingLoginSiteUrl: String? = null
 
+    @Volatile
+    private var resolvedCompany: String? = null
+
+    fun isPlaceholderCompany(value: String?): Boolean {
+        val trimmed = value?.trim().orEmpty()
+        return trimmed.isBlank() ||
+            trimmed.equals(PLACEHOLDER_COMPANY, ignoreCase = true) ||
+            trimmed.equals(FALLBACK_COMPANY_LABEL, ignoreCase = true) ||
+            trimmed.equals("ERPNext Company", ignoreCase = true)
+    }
+
     fun updateActiveSession(session: FrappeUserSession?) {
         activeSession = session
+        resolvedCompany = session?.defaultCompany?.trim()?.takeIf { !isPlaceholderCompany(it) }
         if (session != null) {
             pendingLoginSiteUrl = null
         }
+    }
+
+    fun updateResolvedCompany(company: String?) {
+        val clean = company?.trim()
+        resolvedCompany = clean?.takeIf { !isPlaceholderCompany(it) }
     }
 
     fun setPendingLoginSiteUrl(siteUrl: String?) {
@@ -75,8 +94,20 @@ object ErpNextConfig {
             apiSecret.isNotBlank() &&
             apiSecret != PLACEHOLDER_SECRET
 
+    /**
+     * Exact ERPNext Company name to send in API payloads, or null if not yet discovered
+     * (never returns placeholder strings like "Your Company").
+     */
+    val apiCompany: String?
+        get() {
+            resolvedCompany?.takeIf { !isPlaceholderCompany(it) }?.let { return it }
+            activeSession?.defaultCompany?.trim()?.takeIf { !isPlaceholderCompany(it) }?.let { return it }
+            val buildCompany = BuildConfig.ERPNEXT_COMPANY.trim()
+            return buildCompany.takeIf { !isPlaceholderCompany(it) }
+        }
+
     val company: String
-        get() = BuildConfig.ERPNEXT_COMPANY.trim().ifBlank { "Default Company" }
+        get() = apiCompany ?: "Auto-detected from ERPNext"
 
     val isConfigured: Boolean
         get() = hasActiveFrappeSession || hasStaticApiToken

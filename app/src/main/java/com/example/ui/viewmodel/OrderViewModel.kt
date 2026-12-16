@@ -414,6 +414,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isConfigured = ErpNextConfig.isConfigured,
                         displayHost = ErpNextConfig.displayHost,
+                        companyName = ErpNextConfig.company,
                         connectedUser = user
                     )
                 }
@@ -1391,6 +1392,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         isTestingConnection = false,
                         isConfigured = ErpNextConfig.isConfigured,
                         displayHost = ErpNextConfig.displayHost,
+                        companyName = ErpNextConfig.company,
                         connectedUser = user,
                         statusMessage = "Connected to ${ErpNextConfig.displayHost} as $user",
                         isLastActionError = false
@@ -1453,6 +1455,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             _syncPanel.update {
                 it.copy(
                     isSyncingNow = false,
+                    companyName = ErpNextConfig.company,
                     statusMessage = summary,
                     isLastActionError = batch.errors.isNotEmpty()
                 )
@@ -1700,7 +1703,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadSavedUpiSettings(): UpiSettingsState {
         val savedVpa = prefs.getString(KEY_UPI_VPA, "").orEmpty().trim()
         val savedPayee = prefs.getString(KEY_UPI_PAYEE_NAME, "").orEmpty().trim()
-            .ifBlank { ErpNextConfig.company.takeIf { it.isNotBlank() } ?: "OrderPulse" }
+            .ifBlank { ErpNextConfig.apiCompany ?: "OrderPulse" }
         return UpiSettingsState(vpa = savedVpa, payeeName = savedPayee)
     }
 

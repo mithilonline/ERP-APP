@@ -83,7 +83,7 @@ object PdfShareHelper {
         canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 96f, headerBg)
         canvas.drawText("SALES ORDER", 36f, 42f, titlePaint)
         canvas.drawText(order.displayOrderCode, 36f, 64f, subtitlePaint)
-        val companyLabel = ErpNextConfig.company ?: "OrderPulse ERPNext"
+        val companyLabel = ErpNextConfig.apiCompany ?: "OrderPulse ERPNext"
         val rightWhite = Paint(subtitlePaint).apply {
             textAlign = Paint.Align.RIGHT
             color = Color.WHITE
